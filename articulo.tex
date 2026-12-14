@@ -1,0 +1,307 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot,es-tabla,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{cite}
+
+\begin{document}
+
+\title{Evaluación de una fuente de entropía física accesible para generación de números aleatorios criptográficos: min-entropía, extracción y modos de falla}
+
+\author{\IEEEauthorblockN{Andrés Camilo Orduz Lunar}
+\IEEEauthorblockA{Teoría de la Información y Sistemas de Comunicaciones (2026-II)\\
+Prof. María del Pilar Salamanca\\
+Universidad Nacional de Colombia\\
+aorduz@unal.edu.co}}
+
+\maketitle
+
+\begin{abstract}
+La seguridad de claves, nonces y sales depende de la entropía real de la fuente que las genera. Este trabajo caracteriza el ruido del micrófono de un computador portátil como fuente de entropía, distinguiendo entre la entropía de Shannon y la min-entropía, que es la métrica pertinente en criptografía. Con una captura de 278~s a 48~kHz y 16~bits se encontró que el 78\,\% de la potencia de la señal está por debajo de 500~Hz (red eléctrica, ventilador) y que solo los bits de menor peso se comportan como ruido. El bit menos significativo (LSB) obtiene una min-entropía ingenua de 0{.}996~bits/bit, pero los estimadores de NIST SP~800-90B le asignan entre 0{.}766 y 0{.}845~bits/bit, frente a 0{.}855 de una referencia ideal. Se muestra experimentalmente que el extractor de von Neumann elimina el sesgo pero no la correlación ($\chi^2=415$), mientras que el condicionamiento con SHA-256, dimensionado con la min-entropía medida, entrega 18\,368~bits/s con entropía completa según la herramienta oficial. Finalmente, se reproduce a escala el modo de falla de una semilla empobrecida: con 24~bits de min-entropía, una clave nominal de 256~bits se recupera por fuerza bruta en 12~s, y las colisiones entre claves siguen la paradoja del cumpleaños.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Entropía, min-entropía, generador de números aleatorios, extractores de aleatoriedad, muestreo, cuantización, NIST SP 800-90B.
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introducción}
+%=====================================================================
+La aleatoriedad es un recurso crítico de la seguridad informática: generar una clave de 256~bits presupone que esos bits son impredecibles para un adversario; si no lo son, su longitud nominal es una ilusión. Los generadores de números aleatorios (RNG) se dividen en generadores pseudoaleatorios (PRNG), que expanden de forma determinista una semilla corta, y generadores verdaderamente aleatorios (TRNG), que extraen impredecibilidad de un fenómeno físico como el ruido térmico o el \emph{jitter} de reloj. En ambos casos la seguridad descansa en un supuesto cuantificable: la entropía realmente presente en la fuente o en la semilla.
+
+Cuando ese supuesto es falso, las consecuencias son masivas. En 2008, un parche defectuoso en el paquete OpenSSL de Debian (CVE-2008-0166) redujo la entropía efectiva de la semilla a unos 15~bits, el rango del identificador de proceso, de modo que todas las claves posibles cabían en una tabla precomputable~\cite{debian}. En 2012, Heninger \emph{et al.} hallaron decenas de miles de hosts con claves TLS y SSH débiles o compartidas por falta de entropía al arranque de dispositivos embebidos~\cite{heninger}. En ambos casos el algoritmo criptográfico era correcto; falló la fuente de aleatoriedad.
+
+Este trabajo aborda el problema de forma experimental: caracteriza una fuente física al alcance de cualquier persona (el micrófono de un portátil), mide su calidad con la métrica correcta, evalúa dos técnicas de extracción y demuestra de manera controlada cómo una fuente insuficiente deriva en claves predecibles.
+
+\textbf{Ajuste de alcance.} Atendiendo la retroalimentación de la primera entrega, el alcance se acotó a una sola configuración de captura (48~kHz, 16~bits) y se sustituyeron las baterías TestU01 y PractRand por métricas de validación ligeras, justificando cuantitativamente esta decisión (Sec.~\ref{sec:datos}). Además, se revisaron las garantías teóricas del extractor de von Neumann y del extractor basado en hash (Sec.~\ref{sec:vn} y~\ref{sec:lhl}).
+
+\subsection{Objetivos}
+\textbf{General:} caracterizar la min-entropía del ruido de un micrófono de portátil y su aprovechamiento criptográfico, demostrando experimentalmente el impacto de una fuente de entropía insuficiente.
+
+\textbf{Específicos:}
+\begin{enumerate}
+\item Caracterizar el ruido del micrófono (48~kHz, 16~bits), estimando la entropía de Shannon y la min-entropía por muestra y por posición de bit, con estimadores ingenuos y con NIST SP~800-90B.
+\item Evaluar el extractor de von Neumann y el condicionamiento con SHA-256 en tasa de bits, sesgo y correlación residuales, delimitando qué garantías teóricas tiene cada uno.
+\item Demostrar de forma controlada cómo la min-entropía de la semilla determina el esfuerzo de fuerza bruta y la tasa de colisión de las claves derivadas.
+\item Analizar los requisitos de datos de las baterías estadísticas y su viabilidad a la tasa de bits obtenida.
+\end{enumerate}
+
+%=====================================================================
+\section{Marco teórico}
+%=====================================================================
+\subsection{Entropía de Shannon y min-entropía}
+La entropía de Shannon $H(X)=-\sum_x p(x)\log_2 p(x)$ mide la incertidumbre promedio de una fuente~\cite{shannon}. En criptografía la métrica pertinente es la min-entropía
+\begin{equation}
+H_\infty(X) = -\log_2 \max_x p(x),
+\end{equation}
+que captura el peor caso: la probabilidad de acierto de la mejor apuesta de un atacante. Siempre se cumple $H_\infty(X)\le H(X)$, y una fuente puede tener alta entropía de Shannon y baja min-entropía. Esta distinción es el núcleo de NIST SP~800-90B~\cite{sp90b}.
+
+Una segunda propiedad relevante es la subaditividad: para un vector de bits $X=(X_0,\dots,X_{15})$, $H(X)\le\sum_i H(X_i)$, con igualdad solo si los bits son independientes. Estimar la entropía bit a bit y sumar sobrestima la entropía real cuando los bits están correlacionados.
+
+\subsection{La fuente física: muestreo, cuantización y ruido}
+La señal se digitaliza con frecuencia de muestreo $f_s$ y cuantización a $b$ bits en complemento a dos. Si la amplitud típica de la señal es $\sigma$~LSB, los bits de peso inferior a $\log_2\sigma$ cambian de forma casi impredecible entre muestras, mientras que los bits superiores a $\log_2(\max|x|)$ solo repiten el bit de signo. La señal capturada mezcla dos componentes: un piso de ruido electrónico de banda ancha (térmico y de cuantización), que es la fuente de entropía útil, y componentes estructurados de baja frecuencia (red eléctrica, ruido mecánico), que aportan potencia pero son parcialmente predecibles u observables por un adversario.
+
+\subsection{Extractor de von Neumann}\label{sec:vn}
+El extractor de von Neumann~\cite{vonneumann} toma pares disjuntos de bits, descarta $00$ y $11$, y emite $0$ para $01$ y $1$ para $10$. Si los bits de entrada son independientes e idénticamente distribuidos con $P(1)=p$, entonces $P(01)=P(10)=p(1-p)$ y la salida es exactamente uniforme e independiente, con tasa $p(1-p)\le 1/4$ bits por bit de entrada.
+
+\textbf{La garantía no cubre la correlación.} Para cualquier fuente estacionaria se sigue cumpliendo $P(01)=P(10)$, porque $P(01)-P(10)=P(X_t{=}0)-P(X_{t+1}{=}0)=0$; por ello la salida de von Neumann queda insesgada aun con correlación. Sin embargo, los pares consecutivos dejan de ser independientes y la dependencia se transmite a la salida. Para fuentes con memoria existen generalizaciones, como las de Elias~\cite{elias}, Peres~\cite{peres} y Blum para cadenas de Markov~\cite{blum}. La Sec.~\ref{sec:res_ext} verifica este comportamiento de forma sintética y con los datos reales.
+
+\subsection{Extractores basados en hash y el \emph{leftover hash lemma}}\label{sec:lhl}
+El \emph{leftover hash lemma} (LHL)~\cite{ill,hill} establece que si $X$ tiene min-entropía $k$ y $h$ se elige \emph{al azar} de una familia de hash 2-universal $\mathcal{H}:\{0,1\}^n\to\{0,1\}^m$~\cite{carter}, entonces $(h,h(X))$ está a distancia estadística a lo sumo $\varepsilon=2^{-(k-m)/2}$ de $(h,U_m)$. La garantía exige una \emph{familia} y una \emph{semilla} independiente, por ejemplo matrices de Toeplitz aleatorias.
+
+SHA-256 es una única función fija, no una familia universal, por lo que el LHL \textbf{no aplica} directamente. Su uso como extractor se justifica de otra forma: SP~800-90B~\cite{sp90b} lo admite como componente de condicionamiento aprobado (\emph{vetted}) y define una fórmula para la entropía de salida $h_\text{out}$ en función de la entropía de entrada $h_\text{in}$, el tamaño de salida $n_\text{out}$ y el ancho interno $n_w$; este tratamiento se apoya en modelar el hash como una función aleatoria~\cite{bellare}. En este trabajo se usa esa justificación normativa, y el extractor universal con semilla queda como trabajo futuro.
+
+\subsection{Validación estadística y requisitos de datos}
+La estimación de entropía se basa en SP~800-90B, en el marco de SP~800-90C~\cite{sp90c}. No se usa SP~800-22 como criterio de calidad criptográfica, pues NIST inició su revisión~\cite{sp22,sp22rev}. Ninguna prueba estadística demuestra aleatoriedad, y su potencia depende del volumen de datos: detectar un sesgo de tamaño $\varepsilon$ requiere del orden de $1/\varepsilon^2$ bits. Además, una salida condicionada con un hash criptográfico supera las pruebas estadísticas aunque su entrada tenga poca entropía, por lo que la evidencia de calidad debe venir de la estimación sobre la fuente cruda.
+
+%=====================================================================
+\section{Metodología}
+%=====================================================================
+\subsection{Montaje y captura}
+Se usó el arreglo de micrófonos integrado de un portátil (\emph{Varios micrófonos}, Realtek(R) Audio, controlador 6.0.8950.1) en Windows~11. El formato del dispositivo se fijó en 16~bits y 48\,000~Hz, se desactivaron las mejoras de audio del sistema y el volumen de entrada se mantuvo en 81. La grabación se hizo con Audacity~4.0 (host WASAPI) en una pista mono de 16~bits a 48~kHz; Windows mezcla los dos canales del arreglo en uno. No se aplicó ningún efecto ni conversión de formato, con lo que se evita el \emph{dither} que el software añade al reducir resolución.
+
+La captura duró 5~min en una habitación cerrada, con el micrófono cubierto con tela, sin interacción con el equipo y con el ventilador del portátil activo y audible. Se eliminaron manualmente varios eventos acústicos transitorios (borrado de segmentos, sin modificar el resto de muestras), y quedaron 278{.}0~s ($13{.}3\times10^6$ muestras). En todos los análisis se descartan los 2~s iniciales.
+
+\subsection{Caracterización de la fuente}
+Sobre $10^6$ muestras se calcularon: estadísticas de amplitud; entropía de Shannon y min-entropía con el estimador \emph{plug-in} (frecuencias relativas), por muestra de 16~bits, por byte bajo y por cada posición de bit; y la autocorrelación de cada bit. La densidad espectral de potencia se estimó con el método de Welch~\cite{welch} (segmentos de 1~s, ventana de Hann, 50\,\% de traslape) sobre toda la señal.
+
+\subsection{Estimación con NIST SP 800-90B}
+Se aplicó la herramienta oficial \texttt{ea\_non\_iid}~\cite{nisttool} sobre el LSB (1~bit/símbolo, $10^6$ muestras), en dos tramos: A (a partir de 2~s) y B (a partir de 60~s). Se usó la ruta no-IID porque no se puede suponer independencia. Como control, se analizó $10^6$~bits de \texttt{os.urandom}.
+
+\subsection{Extracción}
+Sobre el flujo del LSB de toda la captura se aplicaron: (i) von Neumann sobre pares disjuntos; y (ii) SHA-256 sobre bloques de $m=\lceil 2\cdot256/H_\infty\rceil$ bits crudos, usando la estimación conservadora $H_\infty=0{.}766$, lo que da $m=669$ y $h_\text{in}=512{.}45$~bits por bloque (margen $\times2$ sobre la salida de 256~bits). La entropía de salida se evaluó con \texttt{ea\_conditioning}. Para cada etapa se midió la tasa, $P(1)$, la autocorrelación lag-1 de bits y, sobre bytes, la entropía por byte, el estadístico $\chi^2$ (255 grados de libertad; intervalo de aceptación al 98\,\%: $[205,\,310]$) y la correlación serial, como en la utilidad \texttt{ent}. Como referencias se usaron \texttt{os.urandom} y un generador congruencial lineal (LCG) módulo $2^{32}$ del que se toma el byte bajo, cuyo periodo es 256.
+
+Adicionalmente, se aplicó von Neumann a cadenas de Markov binarias sintéticas ($4\times10^6$ bits) en las que cada bit repite al anterior con probabilidad $q\in\{0{.}5,\dots,0{.}9\}$, para aislar el efecto de la correlación.
+
+\subsection{Demostración del modo de falla}
+Se modela la derivación de claves como $K=\text{SHA-256}(s)$, con semilla $s$ uniforme de $k$~bits: la clave mide 256~bits, pero solo existen $2^k$ claves posibles. Se midió el tiempo de fuerza bruta real para $k\in\{16,20,24\}$ (Python, un núcleo), se extrapoló a valores mayores, y se generaron $N=10^4$ claves independientes para contar colisiones frente a la predicción $N(N-1)/2^{k+1}$ de la paradoja del cumpleaños. Todo se ejecutó sobre datos y claves propios.
+
+\subsection{Herramientas}
+Python 3 (NumPy, Matplotlib, \texttt{hashlib}), Audacity~4.0 y la herramienta oficial de NIST SP~800-90B compilada en WSL (Ubuntu).
+
+%=====================================================================
+\section{Resultados}
+%=====================================================================
+\subsection{Caracterización de la fuente}
+La Tabla~\ref{tab:senal} resume la señal. Aunque la desviación estándar es de 104--115~LSB, la Fig.~\ref{fig:espectro} muestra que la potencia no es blanca: el 78{.}1\,\% está por debajo de 500~Hz y solo el 6{.}9\,\% por encima de 5~kHz. Se identificaron picos en 900 y 1080~Hz (múltiplos de 60~Hz, probablemente asociados a la fuente conmutada o al cargador), en 90, 215, 456 y 494~Hz (no relacionados con la red, atribuibles al ventilador o a vibraciones) y una banda alrededor de 2~kHz, compatible con la frecuencia de paso de aspas del ventilador. Entre 4 y 10~kHz se observa un piso plano de aproximadamente $-21$~dB~(LSB$^2$/Hz), que sobre 24~kHz de ancho de banda equivale a $\sigma\approx14$~LSB: menos del 2\,\% de la varianza total.
+
+\begin{table}[!t]
+\centering
+\caption{Estadísticas de la señal cruda ($10^6$ muestras por tramo)}
+\label{tab:senal}
+\begin{tabular}{lcc}
+\toprule
+ & Tramo A & Tramo B \\
+\midrule
+Desviación estándar (LSB) & 104{.}50 & 115{.}38 \\
+Mín. / máx. (LSB) & $-522$ / 496 & $-620$ / 580 \\
+Recorte & 0\,\% & 0\,\% \\
+Valores distintos & 886 & 1013 \\
+$H$ por muestra (plug-in) & 8{.}753 & 8{.}895 \\
+$H_\infty$ por muestra (plug-in) & 7{.}815 & 7{.}929 \\
+$H$ / $H_\infty$ byte bajo (plug-in) & 7{.}997 / 7{.}693 & 7{.}998 / 7{.}745 \\
+$\sum_i H(X_i)$ por bit & 16{.}00 & 16{.}00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/espectro.png}
+\caption{Densidad espectral de potencia del ruido capturado (Welch, segmentos de 1~s). Las líneas rojas marcan 60~Hz y sus armónicos.}
+\label{fig:espectro}
+\end{figure}
+
+La Fig.~\ref{fig:bits} muestra la entropía marginal y la autocorrelación por posición de bit. Se distinguen tres zonas: los bits 0--6 tienen autocorrelación lag-1 cercana a cero y se comportan como ruido; los bits 7--8 son una transición en la que aparece la estructura de baja frecuencia (autocorrelación de 0{.}26 y 0{.}58); y los bits 9--15 tienen estadísticas idénticas (autocorrelación de 0{.}617) porque, con muestras entre $-522$ y 496, solo replican el bit de signo. Cada bit tiene una entropía marginal cercana a 1, pero su suma (16~bits) casi duplica la entropía de Shannon real por muestra (8{.}75~bits): una ilustración directa de la subaditividad.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/entropia_por_bit.png}
+\caption{Entropía marginal (arriba) y autocorrelación lag-1 (abajo) por posición de bit, tramo A.}
+\label{fig:bits}
+\end{figure}
+
+\subsection{Min-entropía según NIST SP 800-90B}
+La Tabla~\ref{tab:90b} muestra los estimadores no-IID para el LSB. El estimador ingenuo da 0{.}996~bits/bit, mientras que SP~800-90B asigna 0{.}766 (tramo A) y 0{.}845 (tramo B), frente a 0{.}855 para \texttt{os.urandom}.
+
+\begin{table}[!t]
+\centering
+\caption{Estimadores no-IID de SP 800-90B para el LSB (bits/bit)}
+\label{tab:90b}
+\begin{tabular}{lcc}
+\toprule
+Estimador & Tramo A & Tramo B \\
+\midrule
+Valor más común & 0{.}9922 & 0{.}9963 \\
+Colisión & 0{.}8787 & 0{.}8869 \\
+Markov & 0{.}9920 & 0{.}9988 \\
+Compresión & 0{.}8166 & \textbf{0{.}8445} \\
+$t$-tupla & 0{.}9216 & 0{.}9191 \\
+LRS & 0{.}9926 & 0{.}9897 \\
+MultiMCW & 0{.}8181 & 0{.}9886 \\
+Predicción por retardo (\emph{lag}) & 0{.}8770 & 0{.}9742 \\
+MultiMMC & 0{.}8770 & 0{.}9773 \\
+LZ78Y & \textbf{0{.}7663} & 0{.}9979 \\
+\midrule
+$H_\text{original}$ (mínimo) & \textbf{0{.}766} & \textbf{0{.}845} \\
+\midrule
+Referencia \texttt{os.urandom} & \multicolumn{2}{c}{0{.}855} \\
+Estimador ingenuo (plug-in) & 0{.}996 & 1{.}000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Dos hallazgos explican las diferencias. Primero, el LSB tiene dependencia de corto plazo que la autocorrelación lag-1 ($+0{.}0027$) no revela: en el tramo A la autocorrelación en el retardo 5 es $+0{.}0155$, en el 2 es $+0{.}0084$ y en el 3 es $+0{.}0050$, con un error estándar de $\approx0{.}001$. El predictor por retardo acierta el 50{.}75\,\% (tramo A) y el 50{.}77\,\% (tramo B) de las veces, de modo que la dependencia es una propiedad persistente de la fuente. Segundo, el tramo A contiene una racha de 33~bits iguales cerca de los 19{.}75~s; en $10^6$ bits uniformes la racha más larga esperada es de unos 20~bits, y una de 33 tiene probabilidad del orden de $10^{-4}$. Esa racha fija la cota local del estimador LZ78Y ($r=33$) y produce el mínimo de 0{.}766; en el tramo B ningún predictor queda limitado por rachas locales ($r\le22$).
+
+\subsection{Extracción}\label{sec:res_ext}
+La Tabla~\ref{tab:ext} compara las etapas de extracción. El flujo crudo tiene $P(1)$ ideal pero falla claramente la prueba $\chi^2$ sobre bytes (2513{.}6) y tiene correlación serial de $+0{.}0073$ (unas 9 desviaciones estándar), coherente con la dependencia de corto plazo. Von Neumann opera a la tasa teórica máxima (11\,994~bits/s, el 25\,\% de la entrada), deja $P(1)=0{.}4998$, pero su salida \textbf{sigue fallando} $\chi^2$ (415{.}0) y su autocorrelación ($-0{.}0019$) está a unas 3{.}5 desviaciones estándar de cero. SHA-256 entrega 18\,368~bits/s y pasa todas las métricas.
+
+\begin{table}[!t]
+\centering
+\caption{Métricas por etapa de extracción (LSB, 276~s de audio)}
+\label{tab:ext}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrcrrr}
+\toprule
+Etapa & bits/s & $P(1)$ & autocorr. & H/byte & $\chi^2$ & corr. byte \\
+\midrule
+Crudo (LSB) & 48\,000 & 0{.}5000 & $+0{.}0011$ & 7{.}9989 & 2513{.}6 & $+0{.}0073$ \\
+Von Neumann & 11\,994 & 0{.}4998 & $-0{.}0019$ & 7{.}9993 & 415{.}0 & $+0{.}0004$ \\
+SHA-256 & 18\,368 & 0{.}4998 & $-0{.}0001$ & 7{.}9997 & 260{.}8 & $+0{.}0010$ \\
+\midrule
+\texttt{os.urandom} & -- & 0{.}5000 & $+0{.}0001$ & 7{.}9998 & 216{.}5 & $+0{.}0016$ \\
+LCG débil & -- & 0{.}5000 & $-0{.}0000$ & 8{.}0000 & 0{.}0 & $+0{.}0171$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:markov} aísla el efecto de la correlación con la fuente sintética: para toda $q$ se cumple $P(01)=P(10)$ y la salida de von Neumann queda insesgada, pero su autocorrelación crece en magnitud con la de la entrada (hasta $-0{.}286$ para $q=0{.}9$), mientras la tasa cae a $(1-q)/2$.
+
+\begin{table}[!t]
+\centering
+\caption{Von Neumann sobre cadenas de Markov sintéticas ($4\times10^6$ bits)}
+\label{tab:markov}
+\begin{tabular}{cccccc}
+\toprule
+& \multicolumn{3}{c}{Entrada} & \multicolumn{2}{c}{Salida VN} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+$q$ & autocorr. & $P(01)$ & $P(10)$ & $P(1)$ & autocorr. \\
+\midrule
+0{.}5 & $+0{.}0007$ & 0{.}2500 & 0{.}2495 & 0{.}4996 & $-0{.}0002$ \\
+0{.}6 & $+0{.}1999$ & 0{.}2004 & 0{.}1996 & 0{.}4989 & $-0{.}0891$ \\
+0{.}7 & $+0{.}3998$ & 0{.}1497 & 0{.}1502 & 0{.}5008 & $-0{.}1677$ \\
+0{.}8 & $+0{.}6001$ & 0{.}1001 & 0{.}1001 & 0{.}5001 & $-0{.}2290$ \\
+0{.}9 & $+0{.}8001$ & 0{.}0499 & 0{.}0500 & 0{.}5006 & $-0{.}2860$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Para SHA-256, \texttt{ea\_conditioning} con $n_\text{in}=669$, $n_\text{out}=n_w=256$ y $h_\text{in}=512{.}45$ asigna $h_\text{out}=256$~bits por bloque, es decir, entropía completa, con una desviación $\varepsilon=2^{-209{.}7}$.
+
+\subsection{Modo de falla: semilla con poca min-entropía}
+La Tabla~\ref{tab:bf} y la Fig.~\ref{fig:bf} muestran que la seguridad de una clave nominal de 256~bits queda determinada por la min-entropía $k$ de la semilla. A 574\,116~hashes/s, con $k=24$ la clave se recuperó en 11{.}9~s; la extrapolación da 2{.}1~h para $k=32$, 22~días para $k=40$ y $10^6$~años para $k=64$. Las colisiones entre $10^4$ claves coinciden con la paradoja del cumpleaños: 778 pares para $k=16$ frente a 763 esperados.
+
+\begin{table}[!t]
+\centering
+\caption{Fuerza bruta y colisiones en función de la min-entropía $k$ de la semilla}
+\label{tab:bf}
+\begin{tabular}{ccccc}
+\toprule
+& \multicolumn{2}{c}{Fuerza bruta} & \multicolumn{2}{c}{Colisiones ($N=10^4$)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$k$ & intentos & tiempo & medidas & esperadas \\
+\midrule
+16 & 55\,818 & 0{.}097 s & 778 & 762{.}9 \\
+20 & 114\,293 & 0{.}205 s & 44 & 47{.}7 \\
+24 & 6\,762\,133 & 11{.}9 s & 2 & 3{.}0 \\
+32 & -- & 2{.}1 h (extr.) & 0 & 0{.}0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/demo_fuerza_bruta.png}
+\caption{Tiempo de fuerza bruta de $K=\text{SHA-256}(s)$ en función de la min-entropía de la semilla (Python, un núcleo).}
+\label{fig:bf}
+\end{figure}
+
+%=====================================================================
+\section{Discusión}
+%=====================================================================
+\textbf{Potencia no es entropía.} El 78\,\% de la potencia de la señal proviene de componentes estructurados de baja frecuencia, y es la que fija los bits altos; pero esos bits son copias del signo o están fuertemente correlacionados. La entropía útil proviene de un piso de banda ancha que aporta menos del 2\,\% de la varianza. Además, los componentes acústicos (ventilador, red) son observables o incluso manipulables por un adversario: la velocidad del ventilador depende de la carga de la CPU y puede ser modulada por software, como se ha demostrado en canales encubiertos acústicos~\cite{fansmitter}. Por ello la entropía confiable debe buscarse en el ruido electrónico de los bits bajos, no en el sonido ambiente.
+
+\textbf{Estimación ingenua frente a conservadora.} El estimador \emph{plug-in} solo mide la distribución marginal y concluye que el LSB es casi perfecto (0{.}996). SP~800-90B, que además busca predictibilidad, le asigna entre un 15 y un 23\,\% menos. Parte de esa reducción es propia del método: la referencia ideal obtiene 0{.}855, de modo que en el tramo B el micrófono queda a $\sim$1\,\% de lo ideal. El valor de 0{.}766 del tramo A refleja una anomalía local real y, siguiendo el criterio conservador de la norma, es el que se usó para dimensionar el extractor. Esto muestra que la estimación depende del tramo analizado y que la evaluación completa debería incluir varias muestras y las pruebas de reinicio de SP~800-90B. Como el control con \texttt{os.urandom} es una sola corrida, su valor está sujeto a variación entre ejecuciones.
+
+\textbf{Origen de la dependencia.} La correlación del LSB en retardos de 2 a 5 muestras es significativa en ambos tramos. Una hipótesis razonable es que la introduce la cadena de procesamiento digital: los filtros de diezmado del conversor, la mezcla de dos canales a mono que realiza Windows o los componentes espectrales por encima de 12~kHz. Verificarla requeriría capturar en modo exclusivo y por canal.
+
+\textbf{Von Neumann.} Los datos reales y sintéticos coinciden: von Neumann corrige el sesgo, pero no la correlación. Su salida real sigue fallando $\chi^2$ y, en la fuente sintética, su autocorrelación llega a $-0{.}29$. No debe usarse como único acondicionamiento en fuentes con memoria.
+
+\textbf{Pruebas estadísticas tras el hash.} Que la salida de SHA-256 supere las métricas no prueba que tenga entropía: el hash de un contador también las superaría. La garantía proviene de la min-entropía de entrada medida por SP~800-90B y del margen $\times2$ en el bloque. El LCG ilustra el caso opuesto: tiene $P(1)$ y entropía por byte perfectos, pero su $\chi^2=0$ (demasiado uniforme) y su correlación serial de 0{.}017 delatan la periodicidad. Ninguna métrica aislada es suficiente.
+
+\textbf{Requisitos de datos.}\label{sec:datos} A la tasa obtenida (18\,368~bits/s), la captura completa produjo unos 634~kB de salida condicionada. La batería SmallCrush de TestU01 sobre archivo requiere unos $5{.}1\times10^7$ números de 32~bits~\cite{testu01}, es decir, unas 25~h de captura continua, y PractRand hasta 1~GiB requeriría unos 5{.}4~días; Crush y BigCrush son inviables. Como la potencia de una prueba escala como $1/\varepsilon^2$, con el volumen disponible solo se detectan desviaciones del orden de $10^{-3}$. Esta limitación justifica que la validación se apoye en SP~800-90B sobre la fuente cruda y no en baterías sobre la salida.
+
+\textbf{Modo de falla.} La demostración confirma que la longitud de la clave es irrelevante si la semilla es pobre. Con un solo núcleo en Python, una semilla de 24~bits cae en segundos; un atacante con GPU, capaz de calcular del orden de $10^9$ a $10^{10}$ hashes por segundo, reduciría a minutos el caso de 40~bits. La semilla de unos 15~bits del caso Debian caería en menos de 0{.}1~s en este equipo, y las colisiones observadas reproducen en miniatura las claves compartidas reportadas por Heninger \emph{et al.}
+
+\textbf{Limitaciones.} Se evaluó un solo equipo, una sesión y una configuración de captura, con condiciones ambientales no totalmente controladas (ventilador audible). Solo se aprovechó el LSB; los bits 1--6 también se comportan como ruido y podrían multiplicar la tasa, pero requerirían su propia estimación de entropía. No se ejecutaron las pruebas de reinicio de SP~800-90B ni se implementó un extractor universal con semilla.
+
+%=====================================================================
+\section{Conclusiones}
+%=====================================================================
+El micrófono de un portátil contiene una fuente de entropía real, pero concentrada en un piso de ruido de banda ancha que aporta menos del 2\,\% de la potencia y afecta solo a los bits bajos. La min-entropía, y no la entropía de Shannon ni la amplitud de la señal, es la métrica que determina su valor criptográfico: el estimador ingenuo la sobrestima respecto a SP~800-90B, que asigna al LSB entre 0{.}766 y 0{.}845~bits/bit, cerca de la referencia ideal de 0{.}855. El extractor de von Neumann elimina el sesgo pero no la correlación, mientras que el condicionamiento con SHA-256, dimensionado con la min-entropía medida y justificado por SP~800-90B y no por el \emph{leftover hash lemma}, produce 18\,368~bits/s con entropía completa. Finalmente, la seguridad de una clave la determina la min-entropía de su semilla: con 24~bits, una clave de 256~bits se rompe en segundos.
+
+Como trabajo futuro se propone implementar un extractor de Toeplitz con semilla, para el que el LHL sí aplica; aprovechar varios bits por muestra; capturar en modo exclusivo y por canal para identificar el origen de la dependencia; ejecutar las pruebas de reinicio de SP~800-90B; y repetir el estudio en varios equipos y condiciones.
+
+%=====================================================================
+\section*{Consideraciones éticas}
+%=====================================================================
+Todo el trabajo se realizó en un entorno controlado y sobre datos y claves propios. No se atacaron sistemas de terceros ni se emplearon datos personales; los casos históricos se citan de literatura pública con fines ilustrativos.
+
+\begin{thebibliography}{99}
+\bibitem{shannon} C.~E. Shannon, ``A mathematical theory of communication,'' \emph{Bell Syst. Tech. J.}, vol.~27, pp.~379--423, 1948.
+\bibitem{sp90b} M.~Sönmez Turan \emph{et al.}, ``Recommendation for the entropy sources used for random bit generation,'' NIST SP 800-90B, 2018.
+\bibitem{sp90c} E.~Barker, J.~Kelsey, K.~McKay, A.~Roginsky, and M.~Sönmez Turan, ``Recommendation for random bit generator (RBG) constructions,'' NIST SP 800-90C, Sep. 2025.
+\bibitem{sp22} A.~Rukhin \emph{et al.}, ``A statistical test suite for random and pseudorandom number generators for cryptographic applications,'' NIST SP 800-22 Rev. 1a, 2010.
+\bibitem{sp22rev} National Institute of Standards and Technology, ``Decision to revise NIST SP 800-22 Rev. 1a,'' Crypto Publication Review Board, Apr. 2022.
+\bibitem{heninger} N.~Heninger, Z.~Durumeric, E.~Wustrow, and J.~A. Halderman, ``Mining your Ps and Qs: Detection of widespread weak keys in network devices,'' in \emph{Proc. USENIX Security Symp.}, 2012.
+\bibitem{debian} Debian Project, ``DSA-1571-1 openssl -- predictable random number generator,'' CVE-2008-0166, 2008.
+\bibitem{vonneumann} J.~von Neumann, ``Various techniques used in connection with random digits,'' \emph{Nat. Bur. Stand. Appl. Math. Ser.}, vol.~12, pp.~36--38, 1951.
+\bibitem{elias} P.~Elias, ``The efficient construction of an unbiased random sequence,'' \emph{Ann. Math. Statist.}, vol.~43, no.~3, pp.~865--870, 1972.
+\bibitem{peres} Y.~Peres, ``Iterating von Neumann's procedure for extracting random bits,'' \emph{Ann. Statist.}, vol.~20, no.~1, pp.~590--597, 1992.
+\bibitem{blum} M.~Blum, ``Independent unbiased coin flips from a correlated biased source---a finite state Markov chain,'' \emph{Combinatorica}, vol.~6, no.~2, pp.~97--108, 1986.
+\bibitem{ill} R.~Impagliazzo, L.~Levin, and M.~Luby, ``Pseudo-random generation from one-way functions,'' in \emph{Proc. ACM STOC}, 1989.
+\bibitem{hill} J.~Håstad, R.~Impagliazzo, L.~Levin, and M.~Luby, ``A pseudorandom generator from any one-way function,'' \emph{SIAM J. Comput.}, vol.~28, no.~4, pp.~1364--1396, 1999.
+\bibitem{carter} J.~L. Carter and M.~N. Wegman, ``Universal classes of hash functions,'' \emph{J. Comput. Syst. Sci.}, vol.~18, no.~2, pp.~143--154, 1979.
+\bibitem{bellare} M.~Bellare and P.~Rogaway, ``Random oracles are practical: A paradigm for designing efficient protocols,'' in \emph{Proc. ACM CCS}, 1993.
+\bibitem{welch} P.~Welch, ``The use of fast Fourier transform for the estimation of power spectra,'' \emph{IEEE Trans. Audio Electroacoust.}, vol.~15, no.~2, pp.~70--73, 1967.
+\bibitem{nisttool} NIST, ``SP800-90B\_EntropyAssessment,'' software. [Online]. Available: \url{https://github.com/usnistgov/SP800-90B_EntropyAssessment}
+\bibitem{testu01} P.~L'Ecuyer and R.~Simard, ``TestU01: A C library for empirical testing of random number generators,'' \emph{ACM Trans. Math. Softw.}, vol.~33, no.~4, 2007.
+\bibitem{fansmitter} M.~Guri, Y.~Solewicz, A.~Daidakulov, and Y.~Elovici, ``Fansmitter: Acoustic data exfiltration from (speakerless) air-gapped computers,'' arXiv:1606.05915, 2016.
+\end{thebibliography}
+
+\end{document}
